@@ -1099,6 +1099,103 @@ test('accept all QA keeps held jobs held, and refuses the whole batch if an orde
     assert.deepEqual(snapshot(g), before);
 });
 
+// Owner "Release selected" (owner request 2026-12-01): one prepared job in each of two orders.
+const releaseAllBody = (jobs, extra = {}) => ({ jobs: jobs.map(job => ({ id: job.id, expectedVersion: job.version })),
+    artworkReady: true, blanksReady: true, requestId: requestId(), ...extra });
+async function twoDrafts(f) {
+    shirtOrder(f, '00000000-0000-4000-8000-000000000003', 'ST-OTHER');
+    const lines = (await call(f, '/sources')).sources.map(lineOf);
+    return (await call(f, '/jobs/batch', { lines, assigneeId: printer.id, requestId: requestId() })).jobs;
+}
+const tableRows = (f, sql) => f.db.sqlite.prepare(sql).all().map(row => ({ ...row }));
+const releasedState = f => ({
+    jobs: tableRows(f, 'SELECT order_id,required,status,version,source_changed,assignee_id,released_at IS NOT NULL AS released FROM production_jobs ORDER BY order_id'),
+    events: tableRows(f, `SELECT j.order_id,e.actor_id,e.actor_name,e.action,e.quantity,e.accepted,e.rejected,e.note,e.version,e.operator_id
+        FROM production_events e JOIN production_jobs j ON j.id=e.job_id ORDER BY j.order_id,e.id`),
+    orders: tableRows(f, 'SELECT id,version FROM orders ORDER BY id'),
+    fulfillment: tableRows(f, "SELECT id,json_extract(details,'$.fulfillmentStatus') AS status FROM transactions ORDER BY id")
+});
+
+test('releasing several prepared jobs records exactly what releasing each one does', async t => {
+    const single = fixture(t);
+    for (const job of await twoDrafts(single)) await release(single, job);
+    const bulk = fixture(t);
+    const drafts = await twoDrafts(bulk);
+    const result = await call(bulk, '/release', releaseAllBody(drafts));
+    assert.deepEqual(result.jobs.map(job => [job.id, job.status]), drafts.map(job => [job.id, 'released']));
+    assert.ok(result.jobs.every(job => job.releasedAt && job.orderId && job.customerName), 'owner payload');
+    assert.equal(result.orders, 2);
+    const state = releasedState(bulk);
+    assert.deepEqual(state, releasedState(single));
+    assert.deepEqual(state.events.map(event => event.action), ['prepared', 'release', 'prepared', 'release']);
+    assert.ok(state.fulfillment.every(row => row.status === 'in_progress'), 'every row of both orders is in progress');
+    assert.deepEqual(state.orders.map(order => order.version), [1, 1]);
+    assert.equal(tableRows(bulk, 'SELECT id FROM production_jobs WHERE source_changed=1').length, 0, 'release must not self-hold');
+    assert.equal((await call(bulk, '/jobs', undefined, printer)).jobs.length, 2, 'the employee sees them now');
+});
+
+test('releasing several can hand every chosen job to another active print operator, never anyone else', async t => {
+    const f = fixture(t);
+    const drafts = await twoDrafts(f);
+    const before = snapshot(f);
+    for (const assigneeId of ['reseller', owner.id, 'nobody']) {
+        await assert.rejects(call(f, '/release', releaseAllBody(drafts, { assigneeId })), failure(403));
+    }
+    assert.deepEqual(snapshot(f), before);
+    const result = await call(f, '/release', releaseAllBody(drafts, { assigneeId: other.id }));
+    assert.deepEqual(result.jobs.map(job => job.assignee.id), [other.id, other.id]);
+    assert.equal((await call(f, '/jobs', undefined, other)).jobs.length, 2);
+    assert.deepEqual((await call(f, '/jobs', undefined, printer)).jobs, []);
+});
+
+test('releasing several is owner-only, validated, idempotent and releases nothing if any job changed', async t => {
+    const f = fixture(t);
+    const drafts = await twoDrafts(f);
+    const body = releaseAllBody(drafts);
+    const item = body.jobs[0];
+    const before = snapshot(f);
+    await assert.rejects(call(f, '/release', body, printer), failure(403));
+    const { artworkReady, ...unconfirmed } = body;
+    for (const bad of [{ ...body, jobs: [] }, { ...body, jobs: 'all' }, { ...body, jobs: [item, item] }, { ...body, jobs: [{ ...item, note: 'x' }] },
+        { ...body, jobs: [{ id: item.id }] }, { ...body, blanksReady: false }, unconfirmed, { ...body, release: true },
+        { ...body, jobs: Array.from({ length: MAX_BATCH_JOBS + 1 }, (_, index) => ({ id: `job-${index}`, expectedVersion: 1 })) }]) {
+        await assert.rejects(call(f, '/release', { ...bad, requestId: requestId() }), failure(400));
+    }
+    assert.deepEqual(snapshot(f), before);
+    // One job was released on its own card since the owner loaded the list.
+    await release(f, drafts[0]);
+    const changed = snapshot(f);
+    await assert.rejects(call(f, '/release', body), failure(409));
+    assert.deepEqual(snapshot(f), changed);
+    const fresh = (await call(f)).jobs.filter(job => job.status === 'draft');
+    assert.deepEqual(fresh.map(job => job.id), [drafts[1].id]);
+    const saved = releaseAllBody(fresh);
+    const result = await call(f, '/release', saved);
+    assert.equal(result.jobs[0].status, 'released');
+    const after = snapshot(f);
+    assert.deepEqual(await call(f, '/release', saved), result, 'replay returns the saved receipt');
+    assert.deepEqual(snapshot(f), after);
+    await assert.rejects(call(f, '/release', { ...saved, requestId: requestId() }), failure(409), 'nothing is prepared any more');
+    assert.deepEqual(snapshot(f), after);
+});
+
+test('releasing several refuses the whole batch when a job was held, its shirt changed, its order closed or its employee left', async t => {
+    for (const [status, change] of [
+        [409, (f, [job]) => call(f, `/jobs/${job.id}/hold`, { expectedVersion: job.version, requestId: requestId(), note: 'Check ink first.' })],
+        [409, f => changeSource(f, { size: 'XL' })],
+        [409, f => changeSource(f, { status: 'cancelled' })],
+        [403, f => f.db.sqlite.exec("UPDATE members SET active=0 WHERE id='printer'")]
+    ]) {
+        const f = fixture(t);
+        const drafts = await twoDrafts(f);
+        const body = releaseAllBody(drafts);
+        await change(f, drafts);
+        const before = snapshot(f);
+        await assert.rejects(call(f, '/release', body), failure(status));
+        assert.deepEqual(snapshot(f), before);
+    }
+});
+
 const fulfillment = (f, id) => JSON.parse(f.db.sqlite.prepare('SELECT details FROM transactions WHERE id=?').get(id).details).fulfillmentStatus;
 const orderVersion = (f, id) => f.db.sqlite.prepare('SELECT version FROM orders WHERE id=?').get(id).version;
 const qaCall = (f, job, accepted, rejected = 0) => call(f, `/jobs/${job.id}/qa`, { expectedVersion: job.version, requestId: requestId(),

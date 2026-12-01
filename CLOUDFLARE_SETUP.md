@@ -717,6 +717,13 @@ selection prepares the oldest 100 and keeps the rest ticked), optionally release
 after the same artwork and blanks confirmations as a single release. Job lists for the
 owner and print staff are first in, first out: unfinished jobs by order date, oldest first,
 then accepted jobs. The order date is a sort key only; it is not returned to staff.
+**Release prepared jobs** (owner, December 1, 2026; `POST /api/production/release`)
+releases up to 100 chosen draft jobs in one atomic, idempotent save, after the same artwork
+and blanks confirmations. Each job gets the same update, order In progress change and
+`release` event as releasing it on its own card, optionally to one other active print
+operator. If any job's version changed, it left draft (released, held, retired) or its order
+is no longer pending or in progress, nothing is released. Held jobs keep their own review
+and re-release; drafts on closed orders are listed as not releasable.
 In the staff queue's Accepted view, staff can instead sort by acceptance time. The jobs list
 returns `acceptedAt` on completed jobs with a positive QA event, even if that event is older
 than the job's activity preview. Packages use the latest acceptance among matching jobs;

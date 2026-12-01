@@ -100,6 +100,40 @@ export const qaWaitingQueue = (jobs, readiness) => jobs.filter(job => awaitingOw
 // Exactly the counts the owner saw; the server refuses the whole save if any job changed since.
 export const acceptAllPayload = (jobs) => jobs.map(job => ({ id: job.id, expectedVersion: job.version, accepted: job.awaitingQA }));
 
+// Mirrors the Worker's release rule (RELEASABLE): a job's order line must still be pending or in
+// progress. A line this list doesn't hold is left to the Worker to decide.
+export function productionOpenSourceOf(transactions) {
+    const open = new Map(transactions.flatMap(transaction => {
+        if (transaction.type !== 'sale') return [];
+        const details = transaction.details || {};
+        const status = details.fulfillmentStatus ?? (!details.status || details.status === 'paid' ? 'pending' : details.status);
+        return [[transaction.id, status === 'pending' || status === 'in_progress']];
+    }));
+    return job => open.get(job.sourceId) ?? true;
+}
+
+// Prepared jobs the owner can release together (owner request 2026-12-01): drafts on open orders,
+// in the list's first-in, first-out order. A held job keeps its own card for review and re-release.
+const isDraft = job => job.status === 'draft' && !job.sourceChanged;
+export const releaseQueue = (jobs, isOpen = () => true) => jobs.filter(job => isDraft(job) && isOpen(job));
+// Drafts whose order closed (cancelled, ready, shipped…) can't be released at all.
+export const closedDrafts = (jobs, isOpen) => jobs.filter(job => isDraft(job) && !isOpen(job));
+// Grouped by order for the picker, in queue order, labelled with the customer. Names never enter a payload.
+export function releaseGroups(queue, customerOf = () => '') {
+    const groups = new Map();
+    for (const job of queue) {
+        if (!groups.has(job.orderId)) {
+            groups.set(job.orderId, { orderId: job.orderId, customerName: customerOf(job) || job.customerName || 'Unknown customer', jobs: [], shirts: 0 });
+        }
+        const group = groups.get(job.orderId);
+        group.jobs.push(job);
+        group.shirts += job.required;
+    }
+    return [...groups.values()];
+}
+// Exactly the versions the owner saw; the server refuses the whole save if any job changed since.
+export const releasePayload = (jobs) => jobs.map(job => ({ id: job.id, expectedVersion: job.version }));
+
 // Owner decision (2026-11-03): QA checks a customer's whole package at once. Mirrors the Worker's
 // rule per order: every shirt line is in the print queue (owner candidates are the lines that are
 // not), every active job is released and unchanged, and no active job still has a shirt that was
