@@ -2,9 +2,9 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { Archive, CheckCheck, CheckCircle2, Hourglass, Pause, RefreshCw, Send, UserPlus, UserX } from 'lucide-react';
 import LoadingState from '../ui/LoadingState.jsx';
 import {
-    MAX_BATCH_JOBS, acceptAllPayload, acceptAllQueue, heldJobReview, orderDateLabel, packageReadiness, packageWaitingFor, productionBatchLines,
-    productionCandidates, productionCustomerOf, productionGroupMatches, productionLineKey, productionOrderDateOf, productionOrderGroups,
-    productionQuantity, qaWaitingQueue, retireWarning, shirtLabel, walletPeso
+    MAX_BATCH_JOBS, acceptAllPayload, acceptAllQueue, closedDrafts, heldJobReview, orderDateLabel, packageReadiness, packageWaitingFor, productionBatchLines,
+    productionCandidates, productionCustomerOf, productionGroupMatches, productionLineKey, productionOpenSourceOf, productionOrderDateOf, productionOrderGroups,
+    productionQuantity, qaWaitingQueue, releaseGroups, releasePayload, releaseQueue, retireWarning, shirtLabel, walletPeso
 } from '../../lib/production.js';
 import { useProductionData, useProductionMutation, useProductionWallet } from './productionHooks.js';
 import { DesignThumb, JobActivity, JobCounts, JobHeading, JobInstructions, JobPhoto, MutationNotice, ProductionHeader, ProductionNotice } from './ProductionParts.jsx';
@@ -218,6 +218,136 @@ function PrepareJobs({ candidates, transactions, employees, reload, online, stal
             </fieldset>
         </form>
         {!candidates.length && <p className="production-help">No unprepared active shirt lines are waiting. Reload after adding an order.</p>}
+        {validation && <p className="production-validation" role="alert">{validation}</p>}
+        <MutationNotice mutation={mutation} online={online} />
+    </details>;
+}
+
+// Release several prepared jobs at once (owner request 2026-12-01). Each job is released exactly as
+// its own card would release it, all in one save. Held jobs keep their own review and re-release.
+function ReleaseJobs({ jobs, transactions, customerOf, orderDateOf, employees, reload, online, stale }) {
+    const readOnly = useReadOnly();
+    const [selected, setSelected] = useState(() => new Set());
+    const [assignee, setAssignee] = useState('');
+    const [artwork, setArtwork] = useState(false);
+    const [blanks, setBlanks] = useState(false);
+    const [validation, setValidation] = useState('');
+    const mutation = useProductionMutation(reload);
+    const isOpen = useMemo(() => productionOpenSourceOf(transactions), [transactions]);
+    const queue = useMemo(() => releaseQueue(jobs, isOpen), [jobs, isOpen]);
+    const closed = useMemo(() => closedDrafts(jobs, isOpen).length, [jobs, isOpen]);
+    const groups = useMemo(() => releaseGroups(queue, customerOf), [queue, customerOf]);
+    if (!queue.length && !closed && !mutation.error) return null;
+    const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+    const blocked = readOnly || !online || stale || mutation.busy || mutation.uncertain;
+    // Released or changed jobs drop out of the selection on reload. Oldest orders first, so a
+    // selection above the per-save ceiling releases the oldest and keeps the rest ticked.
+    const chosen = queue.filter(job => selected.has(job.id));
+    const batch = chosen.slice(0, MAX_BATCH_JOBS);
+    const later = chosen.length - batch.length;
+    const shirts = chosen.reduce((total, job) => total + job.required, 0);
+    const employee = employees.find(item => item.id === assignee);
+    const activeIds = new Set(employees.map(item => item.id));
+    const toggle = (ids, on) => setSelected(current => {
+        const next = new Set(current);
+        for (const id of ids) { if (on) next.add(id); else next.delete(id); }
+        return next;
+    });
+    const submit = event => {
+        event.preventDefault();
+        if (!batch.length) { setValidation('Choose at least one prepared job.'); return; }
+        if (!artwork || !blanks) { setValidation('Confirm the artwork and blank shirts before releasing.'); return; }
+        if (assignee && !employee) { setValidation('Choose an active print operator.'); return; }
+        const orphaned = assignee ? 0 : batch.filter(job => !activeIds.has(job.assignee.id)).length;
+        if (orphaned) {
+            setValidation(`${plural(orphaned, 'chosen job')} ${orphaned === 1 ? 'is' : 'are'} assigned to someone who is no longer an active print operator. Choose a print operator for them.`);
+            return;
+        }
+        setValidation('');
+        const names = [...new Set(batch.map(job => job.assignee.name))];
+        const who = employee ? employeeName(employee) : names.length === 1 ? names[0] : 'their assigned employees';
+        const batchShirts = batch.reduce((total, job) => total + job.required, 0);
+        if (!window.confirm(`Release ${plural(batch.length, 'job')} (${plural(batchShirts, 'shirt')}) to ${who}?\n\nTheir orders move to In progress and customers can no longer edit them.`)) return;
+        mutation.run('/api/production/release', {
+            jobs: releasePayload(batch), artworkReady: true, blanksReady: true, ...(employee ? { assigneeId: employee.id } : {})
+        }, result => `Released ${plural(batch.length, 'job')} to ${who}. They can start printing.`
+            + (result?.orders ? ` ${plural(result.orders, 'order')} moved to In progress.` : '')
+            + (later ? ` ${plural(later, 'more job')} ${later === 1 ? 'stays' : 'stay'} ticked for your next release.` : ''),
+        () => {
+            toggle(batch.map(job => job.id), false);
+            if (!later) { setArtwork(false); setBlanks(false); }
+        });
+    };
+    return <details className="production-section" open={queue.length > 0 || undefined}>
+        <summary>Release prepared jobs{queue.length ? ` (${queue.length} waiting)` : ''}</summary>
+        <p className="production-help">Employees see nothing until you release. Oldest orders first. Tick the jobs whose artwork and blanks are ready and release them together. Held jobs are reviewed on their own card below.</p>
+        {closed > 0 && <ProductionNotice>{plural(closed, 'prepared job')} {closed === 1 ? 'is' : 'are'} on an order that is no longer pending or in progress, so {closed === 1 ? 'it' : 'they'} can't be released. Find {closed === 1 ? 'it' : 'them'} in the job list below.</ProductionNotice>}
+        {queue.length > 0 && !employees.length && <ProductionNotice>Add or reactivate a print-operator account before releasing jobs.</ProductionNotice>}
+        {queue.length > 0 && <form onSubmit={submit}>
+            <fieldset disabled={blocked || !employees.length}>
+                <legend className="production-sr-only">Release prepared jobs</legend>
+                <ul className="production-picker">
+                    {groups.map(group => {
+                        const ids = group.jobs.map(job => job.id);
+                        const picked = ids.filter(id => selected.has(id)).length;
+                        const date = group.jobs.map(orderDateOf).filter(Boolean).sort()[0];
+                        return <li key={group.orderId} className="production-order-group">
+                            <label className="production-order-check">
+                                <input type="checkbox" checked={picked === ids.length}
+                                    ref={element => { if (element) element.indeterminate = picked > 0 && picked < ids.length; }}
+                                    onChange={event => toggle(ids, event.target.checked)} />
+                                <span className="production-order-name">{group.customerName}</span>
+                                <span className="production-order-meta">
+                                    <span className="production-order-ref">{group.orderId}</span>
+                                    {date && <span>{orderDateLabel(date)}</span>}
+                                    <span>{plural(group.shirts, 'shirt')}</span>
+                                </span>
+                            </label>
+                            <ul className="production-lines">
+                                {group.jobs.map(job => <li key={job.id}>
+                                    <label className="production-line">
+                                        <input type="checkbox" checked={selected.has(job.id)} onChange={event => toggle([job.id], event.target.checked)} />
+                                        <DesignThumb src={job.designImageUrl} />
+                                        <span className="production-line-text">
+                                            <strong>{job.designName}</strong>
+                                            <span>{[job.brand, job.color || 'No color', job.size, `for ${employee ? employeeName(employee) : job.assignee.name}`].join(' · ')}</span>
+                                        </span>
+                                        <span className="production-line-qty"><strong>{job.required}</strong> shirt{job.required === 1 ? '' : 's'}</span>
+                                    </label>
+                                </li>)}
+                            </ul>
+                        </li>;
+                    })}
+                </ul>
+                <div className="production-form-grid">
+                    <label className="production-field">Print operator
+                        <select value={assignee} onChange={event => setAssignee(event.target.value)}>
+                            <option value="">Each job's assigned employee</option>
+                            {employees.map(item => <option key={item.id} value={item.id}>{employeeName(item)}</option>)}
+                        </select>
+                    </label>
+                </div>
+                <div className="production-release">
+                    <label className="production-checkbox"><input type="checkbox" checked={artwork} onChange={event => setArtwork(event.target.checked)} />
+                        I have supplied the correct artwork for every chosen job.</label>
+                    <label className="production-checkbox"><input type="checkbox" checked={blanks} onChange={event => setBlanks(event.target.checked)} />
+                        I have checked the blanks, colors, sizes and quantities.</label>
+                    <p className="production-help">Releasing moves each chosen order to In progress and stops customer self-edits. Payment does not release print jobs.</p>
+                </div>
+                <div className="production-batch-bar" role="status">
+                    <p><strong>{chosen.length}</strong> job{chosen.length === 1 ? '' : 's'} · <strong>{shirts}</strong> shirt{shirts === 1 ? '' : 's'} selected
+                        {later > 0 && <span className="production-batch-note">This save releases the {MAX_BATCH_JOBS} oldest; the other {later} stay ticked for the next save.</span>}</p>
+                    <div className="production-actions">
+                        {chosen.length < queue.length && <button type="button" className="production-button" onClick={() => toggle(queue.map(job => job.id), true)}>Select all</button>}
+                        {chosen.length > 0 && <button type="button" className="production-button" onClick={() => setSelected(new Set())}>Clear</button>}
+                        <button type="submit" className="production-button production-primary"
+                            disabled={readOnly || !chosen.length || !artwork || !blanks} title={readOnly ? READ_ONLY_HINT : undefined}>
+                            <Send size={18} aria-hidden="true" />Release {later > 0 ? `${batch.length} of ${chosen.length}` : chosen.length || ''} job{chosen.length === 1 ? '' : 's'}
+                        </button>
+                    </div>
+                </div>
+            </fieldset>
+        </form>}
         {validation && <p className="production-validation" role="alert">{validation}</p>}
         <MutationNotice mutation={mutation} online={online} />
     </details>;
@@ -509,6 +639,8 @@ export default function ProductionManager({ transactions = [], refetch }) {
                 {data.loading && !data.jobs.length && !data.members.length ? <LoadingState label="Loading print production…" /> : <>
                     <EmployeeAccounts members={data.members} wallets={wallets} reload={reload} online={data.online} stale={!!data.error} />
                     <PrepareJobs candidates={candidates} transactions={transactions} employees={employees} reload={reload} online={data.online} stale={!!data.error || orderRefreshError} />
+                    <ReleaseJobs jobs={data.jobs} transactions={transactions} customerOf={customerOf} orderDateOf={orderDateOf} employees={employees}
+                        reload={reload} online={data.online} stale={!!data.error || orderRefreshError} />
                     <AcceptAllQA jobs={data.jobs} readiness={readiness} customerOf={customerOf} reload={reload} online={data.online} stale={!!data.error} />
                     <div className="production-toolbar">
                         <label className="production-field production-filter">Show jobs

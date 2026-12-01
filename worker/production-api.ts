@@ -500,6 +500,53 @@ async function acceptAllQA(db: D1Database, member: Member, body: Row, requestId:
             'readyOrders',(SELECT count(DISTINCT j.order_id) FROM production_jobs j WHERE j.id IN (SELECT value FROM json_each(?)) AND ${ORDER_IS_READY}))`,
         [ids, ids], 'Some shirts changed since you loaded the list. Nothing was accepted. Review the latest counts and try again.');
 }
+// Owner "Release selected" (owner request 2026-12-01): releases several prepared jobs in one save.
+// Each job gets exactly what a single release writes (status, optional new print operator, order In
+// progress, immutable 'release' event). Only drafts qualify: a held job keeps its own review and
+// re-release. If any job changed, left draft, or its order closed, nothing is released.
+async function releaseJobs(db: D1Database, member: Member, body: Row, requestId: string, hash: string): Promise<Response> {
+    fields(body, ['jobs', 'requestId', 'artworkReady', 'blanksReady'], ['assigneeId']);
+    if (!Array.isArray(body.jobs) || !body.jobs.length || body.jobs.length > MAX_BATCH_JOBS) {
+        fail(`Release from 1 to ${MAX_BATCH_JOBS} jobs at a time.`);
+    }
+    if (body.artworkReady !== true || body.blanksReady !== true) fail('Confirm artwork and blanks are ready before release.');
+    const assignee = body.assigneeId === undefined ? null : text(body.assigneeId, 'Employee', 256, false);
+    const jobs = (body.jobs as unknown[]).map(value => {
+        if (!isObject(value)) fail('Each job must be an object.');
+        fields(value, ['id', 'expectedVersion']);
+        return { id: text(value.id, 'Job', 256, false), version: integer(value.expectedVersion, 'Expected version', Number.MAX_SAFE_INTEGER - 1) };
+    });
+    if (new Set(jobs.map(job => job.id)).size !== jobs.length) fail('Choose each job only once.');
+    const items = JSON.stringify(jobs);
+    const ids = JSON.stringify(jobs.map(job => job.id));
+    const field = (name: string) => `json_extract(r.value,'$.${name}')`;
+    const jobOrders = 'SELECT order_id FROM production_jobs WHERE id IN (SELECT value FROM json_each(?))';
+    const writes = [
+        guard(db, 'forbidden', `NOT EXISTS(SELECT 1 FROM json_each(?) AS r JOIN production_jobs j ON j.id=r.value
+            WHERE NOT EXISTS(SELECT 1 FROM members m WHERE m.id=coalesce(?,j.assignee_id) AND m.role='print_operator' AND m.active=1))`,
+        [ids, assignee]),
+        statement(db, `UPDATE production_jobs SET status=CASE WHEN accepted=required THEN 'completed' ELSE 'released' END,source_changed=0,
+                assignee_id=coalesce(?,assignee_id),released_at=coalesce(released_at,${now}),version=version+1,updated_at=${now}
+            WHERE status='draft' AND ${RELEASABLE} AND EXISTS(SELECT 1 FROM json_each(?) AS r
+                WHERE ${field('id')}=production_jobs.id AND ${field('version')}=production_jobs.version)`, [assignee, items]),
+        guard(db, 'conflict', 'changes()=?', [jobs.length]),
+        // Same fulfillment-only change as a single release: the source trigger ignores it.
+        statement(db, `INSERT INTO orders(id) SELECT DISTINCT order_id FROM production_jobs
+            WHERE id IN (SELECT value FROM json_each(?)) ON CONFLICT(id) DO NOTHING`, [ids]),
+        statement(db, `UPDATE transactions SET details=json_set(coalesce(details,'{}'),'$.fulfillmentStatus','in_progress')
+            WHERE type='sale' AND coalesce(nullif(json_extract(details,'$.orderId'),''),id) IN (${jobOrders})
+            AND coalesce(json_extract(details,'$.removedFromOrder'),0) NOT IN (1,'true')`, [ids]),
+        statement(db, `UPDATE orders SET version=version+1 WHERE id IN (${jobOrders})`, [ids]),
+        guard(db, 'write', `changes()=(SELECT count(DISTINCT order_id) FROM production_jobs WHERE id IN (SELECT value FROM json_each(?)))`, [ids]),
+        events(db, member, ids, 'release'),
+        guard(db, 'write', 'changes()=?', [jobs.length])
+    ];
+    return mutation(db, member, requestId, hash, writes,
+        `SELECT json_object('jobs',(SELECT json_group_array(json(payload)) FROM (SELECT ${ownerPayload} AS payload
+                FROM json_each(?) AS r JOIN production_jobs j ON j.id=r.value JOIN production_job_public p ON p.id=j.id ORDER BY r.key)),
+            'orders',(SELECT count(DISTINCT order_id) FROM production_jobs WHERE id IN (SELECT value FROM json_each(?))))`,
+        [ids, ids], 'Some jobs changed since you loaded the list. Nothing was released. Reload, check them and try again.');
+}
 async function changeJob(db: D1Database, member: Member, id: string, action: string, body: Row, requestId: string, hash: string): Promise<Response> {
     const owner = member.role === 'owner';
     if (!owner && action !== 'progress') fail('Only the owner can release, hold or accept print jobs.', 'production_forbidden', 403);
@@ -1060,6 +1107,7 @@ export async function handleProductionRequest(request: Request, env: AppEnv, mem
     if (payoutReceipt) return attachReceipt(env.DB, env.MEDIA, member, payoutReceipt[1]!.toLowerCase(), input, requestId, hash);
     if (url.pathname === '/api/production/jobs/batch') return createJobs(env.DB, member, input, requestId, hash);
     if (url.pathname === '/api/production/qa') return acceptAllQA(env.DB, member, input, requestId, hash);
+    if (url.pathname === '/api/production/release') return releaseJobs(env.DB, member, input, requestId, hash);
     if (url.pathname === '/api/production/jobs') return createJob(env.DB, member, input, requestId, hash);
     if (match?.[2] === 'revise') return reviseJob(env.DB, member, match[1]!, input, requestId, hash);
     if (match?.[2] === 'keep') return keepJob(env.DB, member, match[1]!, input, requestId, hash);

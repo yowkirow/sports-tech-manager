@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MAX_BATCH_JOBS as WORKER_MAX_BATCH_JOBS } from '../../worker/production-api.ts';
-import { MAX_BATCH_JOBS, acceptAllPayload, acceptAllQueue, groupHistory, heldJobReview, historyDayLabel, historyJobLabel, orderDateLabel, packageItems, packageReadiness, packageStatus, packageSummary, packageWaitingFor, printJobMatches, printPackages, qaWaitingQueue, retireWarning, shirtLabel, visiblePrintPackages, payoutSteps, productionBatchLines, productionCandidates, productionCustomerOf, productionGroupMatches, productionLineKey, productionOrderDateOf, productionOrderGroups, productionQuantity, productionError, walletPeso } from '../../src/lib/production.js';
+import { MAX_BATCH_JOBS, acceptAllPayload, acceptAllQueue, closedDrafts, groupHistory, heldJobReview, historyDayLabel, historyJobLabel, orderDateLabel, packageItems, packageReadiness, packageStatus, packageSummary, packageWaitingFor, printJobMatches, printPackages, qaWaitingQueue, releaseGroups, releasePayload, releaseQueue, retireWarning, shirtLabel, visiblePrintPackages, payoutSteps, productionBatchLines, productionCandidates, productionCustomerOf, productionGroupMatches, productionLineKey, productionOpenSourceOf, productionOrderDateOf, productionOrderGroups, productionQuantity, productionError, walletPeso } from '../../src/lib/production.js';
 
 test('production UI sends only normalized shirt source references and server snapshot tokens', () => {
     const transactions = [
@@ -110,6 +110,37 @@ test('accept all QA picks only released, current jobs with shirts awaiting QA, o
         { id: 'old', expectedVersion: 3, accepted: 2 }, { id: 'held', expectedVersion: 3, accepted: 1 }, { id: 'new', expectedVersion: 7, accepted: 5 }
     ]);
     assert.deepEqual(acceptAllQueue([]), []);
+});
+
+test('release several offers current drafts on open orders, grouped by order in queue order, and sends only ids and versions', () => {
+    const transactions = [
+        { id: 'paid', type: 'sale', details: { status: 'paid' } },
+        { id: 'legacy', type: 'sale', details: {} },
+        { id: 'working', type: 'sale', details: { status: 'paid', fulfillmentStatus: 'in_progress' } },
+        { id: 'cancelled', type: 'sale', details: { status: 'cancelled' } },
+        { id: 'shipped', type: 'sale', details: { status: 'paid', fulfillmentStatus: 'shipped' } },
+        { id: 'blank', type: 'sale', details: { fulfillmentStatus: '' } }
+    ];
+    const isOpen = productionOpenSourceOf(transactions);
+    assert.deepEqual(['paid', 'legacy', 'working', 'cancelled', 'shipped', 'blank', 'unknown'].map(sourceId => isOpen({ sourceId })),
+        [true, true, true, false, false, false, true]);
+    const job = (id, orderId, sourceId, patch) => ({ id, orderId, sourceId, version: 2, required: 3, status: 'draft', sourceChanged: false,
+        customerName: '', assignee: { id: 'printer', name: 'Sam' }, ...patch });
+    const jobs = [
+        job('a1', 'ST-A', 'paid'), job('b1', 'ST-B', 'working', { required: 5, version: 4 }), job('a2', 'ST-A', 'legacy', { required: 1 }),
+        job('held', 'ST-A', 'paid', { status: 'held' }), job('changed', 'ST-B', 'working', { sourceChanged: true }),
+        job('live', 'ST-B', 'working', { status: 'released' }), job('gone', 'ST-C', 'cancelled'), job('sent', 'ST-D', 'shipped')
+    ];
+    const queue = releaseQueue(jobs, isOpen);
+    assert.deepEqual(queue.map(item => item.id), ['a1', 'b1', 'a2']);
+    assert.deepEqual(closedDrafts(jobs, isOpen).map(item => item.id), ['gone', 'sent']);
+    assert.deepEqual(releaseQueue(jobs).map(item => item.id), ['a1', 'b1', 'a2', 'gone', 'sent'], 'without order status the Worker decides');
+    const names = { a1: 'Ana Cruz', b1: '' };
+    const groups = releaseGroups(queue, item => names[item.id] || '');
+    assert.deepEqual(groups.map(group => [group.orderId, group.customerName, group.jobs.map(item => item.id), group.shirts]),
+        [['ST-A', 'Ana Cruz', ['a1', 'a2'], 4], ['ST-B', 'Unknown customer', ['b1'], 5]]);
+    assert.equal(releaseGroups(queue.slice(1, 2), () => '').length, 1);
+    assert.deepEqual(releasePayload(queue), [{ id: 'a1', expectedVersion: 2 }, { id: 'b1', expectedVersion: 4 }, { id: 'a2', expectedVersion: 2 }]);
 });
 
 test('QA waits for whole packages: readiness mirrors the Worker rule per order and explains what is missing', () => {
