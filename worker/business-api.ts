@@ -13,6 +13,7 @@ import { ballShippingTiers } from '../src/lib/shippingRates.js';
 import { isStaffPayExpense } from '../src/lib/staffPay.js';
 import { firstChargeProblem, manilaToday, readSubscription, RECURRING_EXPENSE } from '../src/lib/recurringExpenses.js';
 import { BLANK_COUNT } from '../src/lib/blankCounts.js';
+import { REORDER_REQUEST } from '../src/lib/reorderRequests.js';
 import { recordDueCharges } from './recurring-expenses.ts';
 
 type Bind = string | number | null;
@@ -348,6 +349,8 @@ function newRows(input: unknown, member: Member): NewRow[] {
         // Owner and print staff save counts through /api/production/blanks, which checks that nobody saved
         // a newer one meanwhile (production-api.ts saveBlanks).
         if (type === BLANK_COUNT) invalid('Blank shirt counts save from the Blank shirts screen. Reload the app, then save the count again.');
+        // Print staff send these from /print (production-api.ts requestReorder), which records who asked.
+        if (type === REORDER_REQUEST) invalid('Reorder requests are sent from the print queue’s Blanks tab and answered from Supplier Order.');
         if (!TYPES.has(type)) invalid('Unsupported transaction type.');
         if (member.role === 'reseller' && type !== 'sale') {
             throw new HttpError(403, 'forbidden', 'Resellers may only submit their own POS orders.');
@@ -558,6 +561,7 @@ async function changeTransaction(
     } else if (!deleting) checkPayoutReference(row.type, updates.details);
     if (!deleting) {
         if (row.type === BLANK_COUNT) invalid('Enter a new blank shirt count instead of changing an old one.');
+        if (row.type === REORDER_REQUEST) invalid('Answer reorder requests from Supplier Order.');
         if (row.type === RECURRING_EXPENSE) {
             if (Object.keys(updates).some(key => key !== 'details' && key !== 'description')) {
                 invalid('Change a subscription’s name, amount, category or assignment only.');

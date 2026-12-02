@@ -5,7 +5,8 @@ import { isObject, json, readJson } from './http.ts';
 import { canonical, historyOrder } from './order-store.ts';
 import { STAFF_PAY_CATEGORY } from '../src/lib/staffPay.js';
 import { BLANK_COUNT, countedByName, MAX_BLANK_COLORS, readBlankCount, suggestedBlankColors, blankHex } from '../src/lib/blankCounts.js';
-import { reconstructColors, reconstructProducts } from '../src/lib/publicCatalog.js';
+import { MAX_REORDER_SUPPLIES, readReorderRequest, REORDER_OUTCOMES, REORDER_REQUEST, reorderStatus, requestedByName } from '../src/lib/reorderRequests.js';
+import { reconstructBrands, reconstructColors, reconstructProducts } from '../src/lib/publicCatalog.js';
 export { productionReadyGuard } from './production-ready.ts';
 
 type Row = Record<string, unknown>;
@@ -1021,14 +1022,78 @@ async function saveBlanks(db: D1Database, member: Member, body: Row, requestId: 
         'A newer blank shirt count was saved while you had yours open. Nothing was saved; check it, then save yours again.');
 }
 
+// Supplies to reorder (owner request, November 2026; src/lib/reorderRequests.js). Print staff and the owner
+// see the newest requests with who asked, when, and the owner's answer, never an email, plus the shop's
+// shirt brands and colors to ask for. The owner works through open ones from Supplier Order.
+const REORDER_PAGE = 15;
+async function getReorders(db: D1Database, member: Member): Promise<Response> {
+    const [requestRows, brandRows, colorRows] = await db.batch<{ id?: string; type?: string; date?: string; details: string | null }>([
+        statement(db, `SELECT id,date,details FROM transactions WHERE type='${REORDER_REQUEST}' ORDER BY ${historyOrder()} LIMIT ${REORDER_PAGE}`),
+        statement(db, `SELECT type,json_object('name',json_extract(details,'$.name')) AS details FROM transactions
+            WHERE type IN ('define_brand','delete_brand') AND json_type(details,'$.name')='text' ORDER BY ${historyOrder()}`),
+        statement(db, `SELECT type,details FROM transactions WHERE type IN ('define_color','delete_color')
+            AND json_type(details,'$.name')='text' ORDER BY ${historyOrder()}`)
+    ]);
+    const parsed = (result: typeof brandRows) => (result?.results ?? []).map(row => ({ type: row.type, details: row.details === null ? null : JSON.parse(row.details) }));
+    const requests = (requestRows?.results ?? []).flatMap(row => {
+        const details = row.details ? JSON.parse(row.details) : null;
+        const request = readReorderRequest(details);
+        if (!request) return [];
+        const status = reorderStatus(details);
+        return [{
+            ...request, id: row.id, requestedAt: row.date, requestedBy: requestedByName(details), byYou: details.createdBy === member.email,
+            status, resolvedAt: status ? details.resolvedAt ?? null : null
+        }];
+    });
+    return json({
+        requests,
+        brands: reconstructBrands(parsed(brandRows)).map(brand => brand.name),
+        colors: reconstructColors(parsed(colorRows)).map(color => ({ name: color.name, hex: blankHex(color.hex) }))
+    });
+}
+
+async function requestReorder(db: D1Database, member: Member, body: Row, requestId: string, hash: string): Promise<Response> {
+    fields(body, ['shirts', 'supplies', 'requestId'], ['note']);
+    const request = readReorderRequest({ shirts: body.shirts, supplies: body.supplies, note: body.note });
+    if (!request) {
+        fail(`A reorder request names at least one shirt or supply: up to ${MAX_BLANK_COLORS} shirt colors, each brand and color once with a whole number from 0 to 100,000 for each size XS to 2XL and at least one shirt, up to ${MAX_REORDER_SUPPLIES} supplies, each named once with a quantity from 1 to 100,000, and a note of up to 200 characters.`);
+    }
+    const requestedBy = member.role === 'owner' ? 'Owner' : (await operators(db, member.id))[0]?.name ?? 'Print operator';
+    const id = crypto.randomUUID();
+    const details = canonical({
+        shirts: request.shirts, supplies: request.supplies, ...(request.note ? { note: request.note } : {}),
+        requestedBy, createdBy: member.email, userRole: member.role
+    });
+    const writes = [
+        statement(db, `INSERT INTO transactions(id,type,category,amount,date,description,details)
+            VALUES (?,'${REORDER_REQUEST}','stock','0',${now},'Supply reorder request',?)`, [id, details]),
+        guard(db, 'write', 'changes()=1')
+    ];
+    return mutation(db, member, requestId, hash, writes, "SELECT json_object('id',id,'requestedAt',date) FROM transactions WHERE id=?", [id]);
+}
+
+// The owner's answer to a request: ordered, or not ordering. Only an open request takes one.
+async function resolveReorder(db: D1Database, member: Member, id: string, body: Row, requestId: string, hash: string): Promise<Response> {
+    fields(body, ['outcome', 'requestId']);
+    if (!REORDER_OUTCOMES.includes(body.outcome as string)) fail('Mark the request ordered or declined.');
+    const writes = [
+        statement(db, `UPDATE transactions SET details=json_set(details,'$.status',?,'$.resolvedAt',${now},'$.resolvedBy','Owner')
+            WHERE id=? AND type='${REORDER_REQUEST}' AND json_extract(details,'$.status') IS NULL`, [body.outcome, id]),
+        guard(db, 'conflict', 'changes()=1')
+    ];
+    return mutation(db, member, requestId, hash, writes,
+        "SELECT json_object('id',id,'status',json_extract(details,'$.status'),'resolvedAt',json_extract(details,'$.resolvedAt')) FROM transactions WHERE id=?",
+        [id], 'This request was already answered or deleted. Reload to see it.');
+}
+
 export async function handleProductionRequest(request: Request, env: AppEnv, member: Member): Promise<Response | null> {
     const url = new URL(request.url);
     const memberPath = /^\/api\/members(?:\/([^/]+))?$/.exec(url.pathname);
     const memberMutation = memberPath && ((request.method === 'POST' && !memberPath[1]) || (request.method === 'PATCH' && memberPath[1]));
     if (!url.pathname.startsWith('/api/production/') && !memberMutation) return null;
     if (env.PRINT_QUEUE_ENABLED !== 'true') fail('Print production is not enabled.', 'not_found', 404);
-    // Print staff may record their own progress and the blank shirt count; every other change is the owner's.
-    const staffPost = url.pathname.endsWith('/progress') || url.pathname === '/api/production/blanks';
+    // Print staff may record their own progress, the blank shirt count and reorder requests; every other change is the owner's.
+    const staffPost = url.pathname.endsWith('/progress') || url.pathname === '/api/production/blanks' || url.pathname === '/api/production/reorders';
     const ownerOnly = !!memberMutation || url.pathname === '/api/production/sources' || request.method === 'POST' && !staffPost;
     await activeActor(env.DB, member, ownerOnly);
     if (request.method === 'GET') {
@@ -1037,6 +1102,7 @@ export async function handleProductionRequest(request: Request, env: AppEnv, mem
         if (url.pathname === '/api/production/wallet') return getWallet(env.DB, member, url);
         if (url.pathname === '/api/production/history') return getHistory(env.DB, member, url);
         if (url.pathname === '/api/production/blanks') return getBlanks(env.DB, member);
+        if (url.pathname === '/api/production/reorders') return getReorders(env.DB, member);
     }
     if (request.method !== 'POST' && !memberMutation) fail('This print route does not exist.', 'not_found', 404);
     const input = await readJson(request, 16384);
@@ -1055,6 +1121,13 @@ export async function handleProductionRequest(request: Request, env: AppEnv, mem
     const saved = await receipt(env.DB, member, requestId, hash);
     if (saved) return json(saved);
     if (url.pathname === '/api/production/blanks') return saveBlanks(env.DB, member, input, requestId, hash);
+    if (url.pathname === '/api/production/reorders') return requestReorder(env.DB, member, input, requestId, hash);
+    // Owner-only (ownerOnly above): it isn't a staff post.
+    const reorder = /^\/api\/production\/reorders\/([^/]+)\/resolve$/.exec(url.pathname);
+    if (reorder) {
+        if (!UUID.test(reorder[1]!)) fail('This reorder request does not exist.', 'not_found', 404);
+        return resolveReorder(env.DB, member, reorder[1]!.toLowerCase(), input, requestId, hash);
+    }
     if (memberMutation) return changeMember(env.DB, member, memberPath?.[1], input, requestId, hash);
     const payoutReceipt = /^\/api\/production\/payouts\/([0-9a-f-]{36})\/receipt$/i.exec(url.pathname);
     if (payoutReceipt) return attachReceipt(env.DB, env.MEDIA, member, payoutReceipt[1]!.toLowerCase(), input, requestId, hash);

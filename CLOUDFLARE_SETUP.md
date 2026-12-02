@@ -356,6 +356,39 @@ size (XS to 2XL); the print staff see and update the same board under Blanks on 
   sold. A count changes neither Inventory nor the shop's stock nor any money total. No
   migration.
 
+## Supply reorder requests
+
+Owner request (November 2026): "add an inventory reorder button for the print staff so they can
+notify me about what to order and i can just copy and paste it and send it to the supplier".
+Under Blanks on `/print` the print staff press "Request reorder" and list blank shirts (brand,
+color and XS to 2XL quantities) and other supplies (a name and a quantity). The owner sees open
+requests at the top of Stock › Supplier Order, with a count beside Supplier Order in the menu,
+copies each one in the supplier message format and marks it ordered or not; the print staff see
+that answer under Blanks. In-app only: nothing is emailed. `src/lib/reorderRequests.js` holds
+the rules; the app and the Worker both use it.
+
+- **Storage**: each request is a `reorder_request` transaction (`category` `stock`, `amount` 0):
+  `details.shirts` lists `{ brand, color, hex, sizes: { XS, S, M, L, XL, 2XL } }` (each brand and
+  color once, at least one shirt), `details.supplies` lists `{ name, quantity }` (each name once,
+  1 to 100,000), with an optional `details.note`, plus `requestedBy` ("Owner" or the print
+  operator's profile name), `createdBy` (the sender's email) and `userRole`. The owner's answer
+  adds `status` (`ordered` or `declined`), `resolvedAt` and `resolvedBy`. A request lists up to 60
+  shirt colors and up to 30 supplies, and at least one of either.
+- **Sending**: the owner and active print operators send through `POST /api/production/reorders`
+  (print queue on) with `{ shirts, supplies, note?, requestId }`. The Worker reads the request
+  back whole and sets who asked and when itself. The same `requestId` replays the first send.
+- **Answering**: only the owner answers, through
+  `POST /api/production/reorders/<id>/resolve` with `{ outcome: 'ordered' | 'declined', requestId }`.
+  A request takes one answer: answering it again, or one that was deleted, writes nothing and
+  answers `409 production_conflict`.
+- **Reading**: `GET /api/production/reorders` (owner and print staff) returns the 15 newest
+  `{ requests: [{ shirts, supplies, note, id, requestedAt, requestedBy, byYou, status,
+  resolvedAt }], brands, colors }`, plus the shop's shirt brands and colors to ask for. Never an
+  email. The owner's screen reads the same records from the transaction feed.
+- **Only through these endpoints**: `POST /api/transactions` refuses `reorder_request` rows and
+  `PATCH` refuses edits to them; the owner may delete one. A request changes neither Inventory,
+  the blank shirt count, the shop's stock nor any money total. No migration.
+
 ## DTF sheets (migration 0020)
 
 Owner request (November 9, 2026): the owner orders DTF prints by the meter, and the

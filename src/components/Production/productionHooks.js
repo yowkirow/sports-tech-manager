@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, apiRequest } from '../../lib/apiClient.js';
 import { readCountColors, readSavedBlankCount } from '../../lib/blankCounts.js';
+import { readSavedReorders } from '../../lib/reorderRequests.js';
 import { newProductionRequest, productionError } from '../../lib/production.js';
 import { prepareReceiptImage } from '../../lib/receiptImage.js';
 import { useToast } from '../ui/Toast.jsx';
@@ -214,6 +215,37 @@ export function useBlankCount({ enabled = true } = {}) {
             if (result?.blanks !== null && !blanks) throw new Error('The blank shirt count could not be verified. Reload to try again.');
             if (current !== generation.current) return;
             setState({ blanks, ...readCountColors(result), loaded: true });
+            setError(null);
+        } catch (failure) {
+            if (current === generation.current) setError(failure);
+        } finally {
+            if (current === generation.current) setLoading(false);
+        }
+    }, [enabled]);
+    useEffect(() => {
+        if (!enabled) return undefined;
+        load();
+        return () => { ++generation.current; setLoading(false); };
+    }, [enabled, load]);
+    return { ...state, loading, error, load };
+}
+
+// Supplies the print staff asked the owner to reorder (src/lib/reorderRequests.js), newest first, with the
+// shop's shirt brands and colors to ask for. Loads each time the Blanks tab opens, on Reload and after a send.
+export function useReorderRequests({ enabled = true } = {}) {
+    const [state, setState] = useState({ requests: [], brands: ['Sypik'], colors: [], loaded: false });
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState(null);
+    const generation = useRef(0);
+    const load = useCallback(async () => {
+        if (!enabled) return;
+        const current = ++generation.current;
+        setLoading(true);
+        try {
+            const saved = readSavedReorders(await apiRequest('/api/production/reorders'));
+            if (!saved) throw new Error('Reorder requests could not be verified. Reload to try again.');
+            if (current !== generation.current) return;
+            setState({ ...saved, loaded: true });
             setError(null);
         } catch (failure) {
             if (current === generation.current) setError(failure);
