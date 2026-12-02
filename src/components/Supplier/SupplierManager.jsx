@@ -4,6 +4,7 @@ import { useToast } from '../ui/Toast';
 import clsx from 'clsx';
 import { groupOrders } from '../../lib/orderItems.js';
 import { useReadOnly } from '../ui/ReadOnly';
+import ReorderInbox from './ReorderInbox.jsx';
 
 const numberOr = (value, fallback = 0) => {
     if (value === undefined || value === null || value === '') return fallback;
@@ -11,7 +12,7 @@ const numberOr = (value, fallback = 0) => {
     return Number.isFinite(parsed) ? parsed : fallback;
 };
 
-export default function SupplierManager({ transactions }) {
+export default function SupplierManager({ transactions, refetch, printQueueEnabled = false }) {
     const { showToast } = useToast();
     const [filterType, setFilterType] = useState('unfulfilled'); // 'unfulfilled' | 'week'
     const [selectedOrderIds, setSelectedOrderIds] = useState(new Set());
@@ -149,6 +150,7 @@ export default function SupplierManager({ transactions }) {
 
     return (
         <div className="flex h-full flex-col gap-5" data-read-only={readOnly ? 'true' : undefined}>
+            {printQueueEnabled && <ReorderInbox transactions={transactions} refetch={refetch} />}
             {/* Header / Toolbar */}
             <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                 <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide" aria-label="Supplier filters">

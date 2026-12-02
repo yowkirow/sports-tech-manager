@@ -11,6 +11,7 @@ import Logo from './components/ui/Logo';
 import { ReadOnlyContext } from './components/ui/ReadOnly';
 import { setShareUrl } from './lib/shareHead';
 import { isInstalledApp, startTab } from './lib/appStart';
+import { openReorderCount } from './lib/reorderRequests';
 
 const DashboardStats = lazy(() => import('./components/DashboardStats'));
 const TransactionList = lazy(() => import('./components/TransactionList'));
@@ -76,7 +77,10 @@ const QUICK_TABS = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
 ];
 
-const NavItem = ({ id, label, icon: Icon, activeTab, onNavigate }) => (
+// Counts that need the owner, shown beside a nav item: open supply reorder requests from the print staff.
+const BADGE_LABELS = { supplier: count => `${count} open reorder ${count === 1 ? 'request' : 'requests'}` };
+
+const NavItem = ({ id, label, icon: Icon, activeTab, onNavigate, badges }) => (
     <button
         type="button"
         onClick={() => onNavigate(id)}
@@ -90,6 +94,10 @@ const NavItem = ({ id, label, icon: Icon, activeTab, onNavigate }) => (
     >
         <Icon size={19} aria-hidden="true" className={activeTab === id ? 'text-primary' : 'text-ink-3 group-hover:text-ink-2'} />
         <span className="truncate">{label}</span>
+        {badges?.[id] > 0 && <>
+            <span aria-hidden="true" className="num ml-auto min-w-6 rounded-full bg-primary-strong px-1.5 py-0.5 text-center text-xs font-semibold leading-4 text-white">{badges[id]}</span>
+            <span className="sr-only">{` (${BADGE_LABELS[id](badges[id])})`}</span>
+        </>}
     </button>
 );
 
@@ -258,6 +266,7 @@ function ManagementApp({ session, onProfileChange, onLock }) {
     const userRole = session.user.role;
     const isOwner = userRole === 'owner';
     const effectiveTransactions = transactions;
+    const openReorders = React.useMemo(() => isOwner && printQueueEnabled ? openReorderCount(transactions) : 0, [isOwner, transactions]);
 
     const { showToast } = useToast();
 
@@ -318,7 +327,7 @@ function ManagementApp({ session, onProfileChange, onLock }) {
     };
 
     const navigate = (id) => { setActiveTab(id); setIsSidebarOpen(false); };
-    const navProps = { activeTab, onNavigate: navigate };
+    const navProps = { activeTab, onNavigate: navigate, badges: { supplier: openReorders } };
     const displayName = session?.user?.user_metadata?.full_name || session?.user?.email?.split('@')[0] || 'Manager';
     const roleLabel = isOwner ? 'Owner' : userRole === 'reseller' ? 'Reseller' : userRole;
     const copyStoreLink = () => {
@@ -509,6 +518,8 @@ function ManagementApp({ session, onProfileChange, onLock }) {
                                 <div className="animate-fade-in h-full">
                                     <SupplierManager
                                         transactions={effectiveTransactions}
+                                        refetch={refetch}
+                                        printQueueEnabled={printQueueEnabled}
                                     />
                                 </div>
                             )}
@@ -554,8 +565,12 @@ function ManagementApp({ session, onProfileChange, onLock }) {
                             </button>
                         ))}
                         <button type="button" onClick={() => setIsSidebarOpen(true)} aria-haspopup="dialog" aria-expanded={isSidebarOpen}
+                            aria-label={openReorders ? `Menu, ${BADGE_LABELS.supplier(openReorders)}` : undefined}
                             className={clsx('flex h-16 flex-col items-center justify-center gap-1 text-xs font-semibold', menuActive ? 'text-ink' : 'text-ink-3')}>
-                            <Menu size={22} aria-hidden="true" className={menuActive ? 'text-primary' : ''} />
+                            <span className="relative">
+                                <Menu size={22} aria-hidden="true" className={menuActive ? 'text-primary' : ''} />
+                                {openReorders > 0 && <span aria-hidden="true" className="absolute -right-1 -top-0.5 size-2.5 rounded-full bg-primary-strong ring-2 ring-surface" />}
+                            </span>
                             Menu
                         </button>
                     </div>

@@ -2,7 +2,7 @@ import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, ChevronDown, Printer } from 'lucide-react';
 import LoadingState from '../ui/LoadingState.jsx';
 import { historyTime, orderDateLabel, packageItems, packageStatus, packageSummary, printPackages, productionQuantity, visiblePrintPackages } from '../../lib/production.js';
-import { useBlankCount, usePrintHistory, useProductionData, useProductionMutation, useProductionWallet } from './productionHooks.js';
+import { useBlankCount, usePrintHistory, useProductionData, useProductionMutation, useProductionWallet, useReorderRequests } from './productionHooks.js';
 import { JobActivity, JobCounts, JobCustomer, JobHeading, JobInstructions, JobPhoto, MutationNotice, ProductionHeader, ProductionNotice } from './ProductionParts.jsx';
 import { MyShirts } from './PrintWallet.jsx';
 import { PrintHistory } from './PrintHistory.jsx';
@@ -138,13 +138,16 @@ export default function PrintQueue({ userRole }) {
     const [view, setView] = useState('queue');
     const history = usePrintHistory({ enabled: showWallet && view === 'history' });
     const blanks = useBlankCount({ enabled: showWallet && view === 'blanks' });
+    const reorders = useReorderRequests({ enabled: showWallet && view === 'blanks' });
     const { load: loadJobs } = data;
     const { load: loadWallet } = wallet;
     const { load: loadHistory } = history;
     const { load: loadBlanks } = blanks;
+    const { load: loadReorders } = reorders;
     const reload = useCallback(() => Promise.all([loadJobs(), loadWallet()]), [loadJobs, loadWallet]);
-    const reloadAll = useCallback(() => Promise.all([reload(), view === 'history' ? loadHistory() : null, view === 'blanks' ? loadBlanks() : null]),
-        [reload, view, loadHistory, loadBlanks]);
+    const reloadAll = useCallback(() => Promise.all([reload(), view === 'history' ? loadHistory() : null,
+        view === 'blanks' ? loadBlanks() : null, view === 'blanks' ? loadReorders() : null]),
+        [reload, view, loadHistory, loadBlanks, loadReorders]);
     const showHistory = () => {
         setView('history');
         document.getElementById('print-tab-history')?.focus();
@@ -165,8 +168,8 @@ export default function PrintQueue({ userRole }) {
     const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
     return <section className="production" aria-label="Employee print queue">
         <ProductionHeader title="Print queue" subtitle={view === 'history' ? 'Your prints, the owner’s checks and your payouts.'
-            : view === 'blanks' ? 'Blank shirts on the shelf, from the latest count.' : 'Only jobs assigned and released to you appear here.'}
-            loading={data.loading || history.loading || blanks.loading} onReload={reloadAll} />
+            : view === 'blanks' ? 'Blank shirts on the shelf, and supplies to reorder.' : 'Only jobs assigned and released to you appear here.'}
+            loading={data.loading || history.loading || blanks.loading || reorders.loading} onReload={reloadAll} />
         {showWallet && <ViewTabs view={view} onChange={setView} />}
         {!data.online && <ProductionNotice error>You are offline. Notes stay on this screen. Reconnect and reload before saving.</ProductionNotice>}
         <div role={showWallet ? 'tabpanel' : undefined} id="print-panel-queue" aria-labelledby={showWallet ? 'print-tab-queue' : undefined}
@@ -213,7 +216,7 @@ export default function PrintQueue({ userRole }) {
             </>}
         </div>
         {showWallet && <div role="tabpanel" id="print-panel-blanks" aria-labelledby="print-tab-blanks" hidden={view !== 'blanks'}>
-            {view === 'blanks' && <PrintBlanks blanks={blanks} online={data.online} />}
+            {view === 'blanks' && <PrintBlanks blanks={blanks} reorders={reorders} online={data.online} />}
         </div>}
         {showWallet && <div role="tabpanel" id="print-panel-history" aria-labelledby="print-tab-history" hidden={view !== 'history'}>
             {view === 'history' && <PrintHistory history={history} wallet={wallet.wallet} online={data.online} />}
