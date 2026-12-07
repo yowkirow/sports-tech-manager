@@ -1,6 +1,7 @@
-import React, { useState, useMemo } from 'react';
-import { Ticket, Plus, Trash2, Tag, Percent, DollarSign, Save, X, ToggleLeft, ToggleRight, Search } from 'lucide-react';
+import React, { useState, useMemo, useId } from 'react';
+import { Ticket, Plus, Trash2, Tag, Percent, DollarSign, Save, ToggleLeft, ToggleRight, Search } from 'lucide-react';
 import clsx from 'clsx';
+import Dialog from '../ui/Dialog';
 import { useToast } from '../ui/Toast';
 import { getVoucherUsage } from '../../lib/voucherUsage';
 import { useReadOnly, READ_ONLY_HINT } from '../ui/ReadOnly';
@@ -281,6 +282,7 @@ function AddVoucherModal({ onClose, onSave }) {
     const [value, setValue] = useState('');
     const [limit, setLimit] = useState('');
     const [expiry, setExpiry] = useState('');
+    const formId = useId();
 
     const handleSubmit = async (e) => {
         e.preventDefault();
@@ -303,101 +305,93 @@ function AddVoucherModal({ onClose, onSave }) {
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 sm:items-center sm:p-6">
-            <div className="mx-auto flex max-h-[92dvh] w-full max-w-sm flex-col overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-sheet">
-                <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 py-4">
-                    <h3 className="display text-2xl">New Voucher</h3>
-                    <button type="button" aria-label="Close" disabled={saving} onClick={onClose} className="icon-btn -mr-2 -mt-1">
-                        <X size={22} aria-hidden="true" />
-                    </button>
-                </div>
-
-                <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-                    <fieldset disabled={readOnly} className="min-w-0 border-0 p-0 m-0 min-h-0 flex-1 overflow-y-auto">
-                        <div className="space-y-4 p-5">
-                        <div>
-                            <label htmlFor="voucher-code" className="field-label">Voucher Code</label>
-                            <div className="relative">
-                                <Tag className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" size={16} aria-hidden="true" />
-                                <input
-                                    id="voucher-code"
-                                    autoFocus
-                                    value={code}
-                                    onChange={e => setCode(e.target.value.toUpperCase())}
-                                    placeholder="e.g. SUMMERCAFE"
-                                    className="field pl-10 font-semibold uppercase tracking-wide"
-                                />
-                            </div>
+        <Dialog
+            onClose={() => { if (!saving) onClose(); }}
+            title="New Voucher"
+            size="sm"
+            footer={(
+                <button type="submit" form={formId} disabled={readOnly || saving} title={readOnly ? READ_ONLY_HINT : undefined} className="btn-primary w-full">
+                    <Save size={18} aria-hidden="true" /> {saving ? 'Saving...' : 'Save Voucher'}
+                </button>
+            )}
+        >
+            <form id={formId} onSubmit={handleSubmit}>
+                <fieldset disabled={readOnly} className="m-0 min-w-0 space-y-4 border-0 p-0">
+                    <div>
+                        <label htmlFor="voucher-code" className="field-label">Voucher Code</label>
+                        <div className="relative">
+                            <Tag className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" size={16} aria-hidden="true" />
+                            <input
+                                id="voucher-code"
+                                data-autofocus
+                                value={code}
+                                onChange={e => setCode(e.target.value.toUpperCase())}
+                                placeholder="e.g. SUMMERCAFE"
+                                className="field pl-10 font-semibold uppercase tracking-wide"
+                            />
                         </div>
-
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                            <div>
-                                <p className="field-label">Discount Type</p>
-                                <div className="grid grid-cols-2 gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => setType('percent')}
-                                        aria-pressed={type === 'percent'}
-                                        className="chip justify-center"
-                                    >
-                                        <Percent size={16} aria-hidden="true" /> %
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setType('fixed')}
-                                        aria-pressed={type === 'fixed'}
-                                        className="chip justify-center"
-                                    >
-                                        <DollarSign size={16} aria-hidden="true" /> ₱
-                                    </button>
-                                </div>
-                            </div>
-                            <div>
-                                <label htmlFor="voucher-value" className="field-label">Value</label>
-                                <input
-                                    id="voucher-value"
-                                    type="number"
-                                    value={value}
-                                    onChange={e => setValue(e.target.value)}
-                                    placeholder={type === 'percent' ? '10' : '100'}
-                                    className="field w-full num"
-                                />
-                            </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                            <div>
-                                <label htmlFor="voucher-limit" className="field-label">Usage Limit</label>
-                                <input
-                                    id="voucher-limit"
-                                    type="number"
-                                    value={limit}
-                                    onChange={e => setLimit(e.target.value)}
-                                    placeholder="∞"
-                                    className="field w-full num"
-                                />
-                            </div>
-                            <div>
-                                <label htmlFor="voucher-expiry" className="field-label">Expiry Date</label>
-                                <input
-                                    id="voucher-expiry"
-                                    type="date"
-                                    value={expiry}
-                                    onChange={e => setExpiry(e.target.value)}
-                                    className="field w-full"
-                                />
-                            </div>
-                        </div>
-                        </div>
-                    </fieldset>
-
-                    <div className="shrink-0 border-t border-line bg-surface px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-                        <button type="submit" disabled={readOnly || saving} title={readOnly ? READ_ONLY_HINT : undefined} className="btn-primary w-full">
-                            <Save size={18} aria-hidden="true" /> {saving ? 'Saving...' : 'Save Voucher'}
-                        </button>
                     </div>
-                </form>
-            </div>
-        </div>
+
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div>
+                            <p className="field-label">Discount Type</p>
+                            <div className="grid grid-cols-2 gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setType('percent')}
+                                    aria-pressed={type === 'percent'}
+                                    className="chip justify-center"
+                                >
+                                    <Percent size={16} aria-hidden="true" /> %
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setType('fixed')}
+                                    aria-pressed={type === 'fixed'}
+                                    className="chip justify-center"
+                                >
+                                    <DollarSign size={16} aria-hidden="true" /> ₱
+                                </button>
+                            </div>
+                        </div>
+                        <div>
+                            <label htmlFor="voucher-value" className="field-label">Value</label>
+                            <input
+                                id="voucher-value"
+                                type="number"
+                                value={value}
+                                onChange={e => setValue(e.target.value)}
+                                placeholder={type === 'percent' ? '10' : '100'}
+                                className="field w-full num"
+                            />
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div>
+                            <label htmlFor="voucher-limit" className="field-label">Usage Limit</label>
+                            <input
+                                id="voucher-limit"
+                                type="number"
+                                value={limit}
+                                onChange={e => setLimit(e.target.value)}
+                                placeholder="∞"
+                                className="field w-full num"
+                            />
+                        </div>
+                        <div>
+                            <label htmlFor="voucher-expiry" className="field-label">Expiry Date</label>
+                            <input
+                                id="voucher-expiry"
+                                type="date"
+                                value={expiry}
+                                onChange={e => setExpiry(e.target.value)}
+                                className="field w-full"
+                            />
+                        </div>
+                    </div>
+                </fieldset>
+            </form>
+        </Dialog>
     );
 }
