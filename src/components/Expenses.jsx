@@ -1,7 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Search, Trash2, Calendar, Plus, User, Edit2, Check, Banknote, Repeat } from 'lucide-react';
 import clsx from 'clsx';
-import { createPortal } from 'react-dom';
 import AddExpenseForm from './Expenses/AddExpenseForm';
 import Subscriptions from './Expenses/Subscriptions';
 import { useReadOnly, READ_ONLY_HINT } from './ui/ReadOnly';
@@ -333,18 +332,13 @@ const Expenses = ({ transactions, onDeleteTransaction, onAddTransaction, onUpdat
             </section>
 
             {/* Add/Edit Expense Modal */}
-            {showAddModal && createPortal(
-                <div className="fixed inset-0 z-[9999] flex items-end justify-center bg-black/75 sm:items-center sm:p-6">
-                    <div className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl sm:rounded-2xl">
-                        <AddExpenseForm
-                            onAddTransaction={onAddTransaction}
-                            onUpdateTransaction={onUpdateTransaction}
-                            initialData={editingTransaction}
-                            onClose={() => { setShowAddModal(false); setEditingTransaction(null); }}
-                        />
-                    </div>
-                </div>,
-                document.body
+            {showAddModal && (
+                <AddExpenseForm
+                    onAddTransaction={onAddTransaction}
+                    onUpdateTransaction={onUpdateTransaction}
+                    initialData={editingTransaction}
+                    onClose={() => { setShowAddModal(false); setEditingTransaction(null); }}
+                />
             )}
         </div>
     );

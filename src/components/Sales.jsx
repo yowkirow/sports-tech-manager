@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react';
-import { Search, Trash2, Calendar, Edit2, User, Coins, X } from 'lucide-react';
-import { createPortal } from 'react-dom';
+import React, { useId, useMemo, useState } from 'react';
+import { Search, Trash2, Calendar, Edit2, User, Coins } from 'lucide-react';
 import { isVoidedSale } from '../lib/transactionStatus';
 import { withLocalDate } from '../lib/transactionDate';
+import Dialog from './ui/Dialog';
 import { useToast } from './ui/Toast';
 import { useReadOnly, READ_ONLY_HINT } from './ui/ReadOnly';
 // For Sales, better to just edit simple fields or redirect to Orders.
@@ -16,6 +16,7 @@ const EditSaleModal = ({ transaction, onUpdate, onClose }) => {
     const [amount, setAmount] = useState(transaction.amount);
     const [description, setDescription] = useState(transaction.description);
     const [loading, setLoading] = useState(false);
+    const formId = useId();
 
     const handleSubmit = async (e) => {
         e.preventDefault();
@@ -39,16 +40,19 @@ const EditSaleModal = ({ transaction, onUpdate, onClose }) => {
     };
 
     return (
-        <div className="mx-auto flex max-h-[92dvh] w-full max-w-sm flex-col overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-sheet">
-            <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 py-4">
-                <h3 className="display text-2xl">Edit Sale Record</h3>
-                <button type="button" onClick={onClose} className="icon-btn -mr-2 -mt-1" aria-label="Close">
-                    <X size={22} aria-hidden="true" />
-                </button>
-            </div>
-            <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-                <fieldset disabled={readOnly} className="min-w-0 border-0 p-0 m-0 min-h-0 flex-1 overflow-y-auto">
-                    <div className="space-y-4 p-5">
+        <Dialog
+            onClose={onClose}
+            title="Edit Sale Record"
+            size="sm"
+            footer={(
+                <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                    <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                    <button type="submit" form={formId} disabled={readOnly || loading} title={readOnly ? READ_ONLY_HINT : undefined} className="btn-primary">{loading ? 'Saving...' : 'Save'}</button>
+                </div>
+            )}
+        >
+            <form id={formId} onSubmit={handleSubmit}>
+                <fieldset disabled={readOnly} className="m-0 min-w-0 space-y-4 border-0 p-0">
                     <div>
                         <label htmlFor="sale-edit-date" className="field-label">Date</label>
                         <input id="sale-edit-date" type="date" value={date} onChange={e => setDate(e.target.value)} className="field w-full" />
@@ -62,14 +66,9 @@ const EditSaleModal = ({ transaction, onUpdate, onClose }) => {
                         <input id="sale-edit-amount" type="number" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} className="field w-full num" />
                         <p className="mt-1.5 text-xs text-ink-2">Amount changes are retained as price adjustments when the order is edited.</p>
                     </div>
-                    </div>
                 </fieldset>
-                <div className="flex shrink-0 flex-col gap-2 border-t border-line bg-surface px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:flex-row sm:justify-end">
-                    <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
-                    <button type="submit" disabled={readOnly || loading} title={readOnly ? READ_ONLY_HINT : undefined} className="btn-primary">{loading ? 'Saving...' : 'Save'}</button>
-                </div>
             </form>
-        </div>
+        </Dialog>
     );
 };
 
@@ -263,17 +262,12 @@ const Sales = ({ transactions, onDeleteTransaction, onUpdateTransaction }) => {
             </section>
 
             {/* Edit Modal */}
-            {editingTransaction && createPortal(
-                <div className="fixed inset-0 z-[9999] flex items-end justify-center bg-black/75 sm:items-center sm:p-6">
-                    <div className="max-h-[92dvh] w-full max-w-sm overflow-y-auto rounded-t-2xl sm:rounded-2xl">
-                        <EditSaleModal
-                            transaction={editingTransaction}
-                            onUpdate={onUpdateTransaction}
-                            onClose={() => setEditingTransaction(null)}
-                        />
-                    </div>
-                </div>,
-                document.body
+            {editingTransaction && (
+                <EditSaleModal
+                    transaction={editingTransaction}
+                    onUpdate={onUpdateTransaction}
+                    onClose={() => setEditingTransaction(null)}
+                />
             )}
         </div>
     );

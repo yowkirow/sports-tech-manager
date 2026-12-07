@@ -1,6 +1,5 @@
 import React, { lazy, Suspense, useState } from 'react';
 import useTransactions from './hooks/useTransactions';
-import { createPortal } from 'react-dom';
 import { LayoutDashboard, Store, ShoppingBag, Package, LogOut, Lock, Wallet, Banknote, Menu, Link2, Ticket, Settings as SettingsIcon, ClipboardList, TrendingUp, Trophy, Printer, RefreshCw, Layers, Shirt } from 'lucide-react';
 import clsx from 'clsx';
 import { useToast } from './components/ui/Toast';
@@ -422,7 +421,7 @@ function ManagementApp({ session, onProfileChange, onLock }) {
                             <LoadingState label="Loading system data…" />
                         </div>
                     ) : (
-                        <div className="max-w-7xl mx-auto h-full">
+                        <div className="mx-auto max-w-7xl lg:h-full">
                             <Suspense fallback={<LoadingState label="Loading workspace..." />}>
                             {activeTab === 'pos' && (
                                 <POSInterface
@@ -588,22 +587,21 @@ function ManagementApp({ session, onProfileChange, onLock }) {
                 </Dialog>
             )}
 
-            {showAddStockModal && createPortal(
-                <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/75 sm:items-center sm:p-6">
-                    <div className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-2xl sm:rounded-2xl">
-                        <Suspense fallback={<LoadingState label="Loading stock form…" />}>
-                            <AddStockForm
-                                onAddTransaction={async (t) => {
-                                    await addTransaction(t);
-                                    setShowAddStockModal(false);
-                                }}
-                                onClose={() => setShowAddStockModal(false)}
-                                transactions={transactions}
-                            />
-                        </Suspense>
-                    </div>
-                </div>,
-                document.body
+            {showAddStockModal && (
+                <Suspense fallback={(
+                    <Dialog onClose={() => setShowAddStockModal(false)} title="Add New Stock" size="lg">
+                        <LoadingState label="Loading stock form…" />
+                    </Dialog>
+                )}>
+                    <AddStockForm
+                        onAddTransaction={async (t) => {
+                            await addTransaction(t);
+                            setShowAddStockModal(false);
+                        }}
+                        onClose={() => setShowAddStockModal(false)}
+                        transactions={transactions}
+                    />
+                </Suspense>
             )}
         </div>
         </ReadOnlyContext.Provider>

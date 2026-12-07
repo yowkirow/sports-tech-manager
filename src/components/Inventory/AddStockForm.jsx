@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { useToast } from '../ui/Toast';
-import { Plus, Loader2, X } from 'lucide-react';
+import { Plus, Loader2 } from 'lucide-react';
+import Dialog from '../ui/Dialog';
 
 import { useActivityLog } from '../../hooks/useActivityLog';
 import { api } from '../../lib/apiClient';
@@ -17,6 +18,7 @@ export default function AddStockForm({ onAddTransaction, onClose, transactions }
     const readOnly = useReadOnly();
 
     const [loading, setLoading] = useState(false);
+    const formId = useId();
 
     // Form State
     const [category, setCategory] = useState('blanks'); // blanks, accessories
@@ -98,24 +100,25 @@ export default function AddStockForm({ onAddTransaction, onClose, transactions }
     };
 
     return (
-        <div className="mx-auto flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-sheet">
-            <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 py-4">
-                <div className="min-w-0">
-                    <h2 className="display text-2xl">Add New Stock</h2>
-                </div>
+        <Dialog
+            onClose={onClose}
+            title="Add New Stock"
+            size="lg"
+            footer={(
                 <button
-                    type="button"
-                    onClick={onClose}
-                    className="icon-btn -mr-2 -mt-1"
-                    aria-label="Close"
+                    type="submit"
+                    form={formId}
+                    disabled={readOnly || loading}
+                    title={readOnly ? READ_ONLY_HINT : undefined}
+                    className="btn-primary w-full"
                 >
-                    <X size={22} aria-hidden="true" />
+                    {loading ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Plus size={20} aria-hidden="true" />}
+                    {loading ? 'Saving...' : 'Add to Inventory'}
                 </button>
-            </div>
-
-            <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-                <fieldset disabled={readOnly} className="min-w-0 border-0 p-0 m-0 min-h-0 flex-1 overflow-y-auto">
-                    <div className="space-y-5 p-5">
+            )}
+        >
+            <form id={formId} onSubmit={handleSubmit}>
+                <fieldset disabled={readOnly} className="m-0 min-w-0 space-y-5 border-0 p-0">
                     {/* Category Selection */}
                     <div>
                         <p className="field-label">Item type</p>
@@ -242,21 +245,8 @@ export default function AddStockForm({ onAddTransaction, onClose, transactions }
                             className="field"
                         />
                     </div>
-                    </div>
                 </fieldset>
-
-                <div className="shrink-0 border-t border-line bg-surface px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-                    <button
-                        type="submit"
-                        disabled={readOnly || loading}
-                        title={readOnly ? READ_ONLY_HINT : undefined}
-                        className="btn-primary w-full"
-                    >
-                        {loading ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Plus size={20} aria-hidden="true" />}
-                        {loading ? 'Saving...' : 'Add to Inventory'}
-                    </button>
-                </div>
             </form>
-        </div>
+        </Dialog>
     );
 }
